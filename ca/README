@@ -1,0 +1,5 @@
+generate_certs is likely to fail because I was too lazy to script
+it completely. To issue the KDC cert edit ca/intermediate/index.txt.attr
+and set unique_subject = no and run gen_kdc.
+
+You need to set the environment variable REALM when running this.

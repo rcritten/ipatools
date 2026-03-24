@@ -1,0 +1,172 @@
+#!/bin/bash
+
+# Heavily based on the excellent OpenSSL CA documentation at
+# https://jamielinux.com/docs/openssl-certificate-authority/index.html
+
+# Sadly I have to use OpenSSL to generate the certificates because NSS
+# lacks the command-line utilities to do so and I don't want to write
+# either a one-off to do it or have to support a generic utility forver.
+
+cwd=`pwd`
+hostname=`hostname --fqdn`
+
+# Create the directory to store the root
+mkdir $cwd/ca
+
+# Create the config file
+sed "s,ROOT_DIR,$cwd/ca," < openssl.cnf.in > ca/openssl.cnf
+
+# Create the directory to store the intermediate CA
+mkdir $cwd/ca/intermediate
+
+# Create the config file
+sed "s,ROOT_DIR,$cwd/ca/intermediate," < intermediate.cnf.in > ca/intermediate/openssl.cnf
+sed "s,HOSTNAME,$hostname," -i ca/intermediate/openssl.cnf
+
+# Switch directories to the CA
+cd $cwd/ca
+
+# Create the needed directory structure
+mkdir certs crl newcerts private
+touch index.txt
+echo 1000 > serial
+
+# Generate the root CA private key
+openssl genrsa -out private/ca.key.pem 2048
+
+# Generate the root Certificate
+openssl req -config openssl.cnf \
+      -key private/ca.key.pem \
+      -new -x509 -days 7300 -sha256 -extensions v3_ca \
+      -out certs/ca.cert.pem \
+      -subj "/O=Certificate Shack Ltd/CN=Certificate Shack Root CA"
+
+# Create the Intermediate CA
+
+cd $cwd/ca/intermediate
+# Create the needed directory structure
+mkdir certs crl csr newcerts private
+touch index.txt
+echo 1000 > serial
+
+echo 1000 > crlnumber
+
+cd $cwd/ca/
+
+# Generate the intermediate CA private key
+openssl genrsa -out intermediate/private/intermediate.key.pem 2048
+
+# Generate the intermediate CA CSR
+openssl req -config intermediate/openssl.cnf -new -sha256 \
+      -key intermediate/private/intermediate.key.pem \
+      -out intermediate/csr/intermediate.csr.pem \
+      -subj "/O=Certificate Shack Ltd/CN=Certificate Shack Intermediate CA"
+
+# Issue the intermediate CA cert
+echo -e "y\ny\n" | openssl ca -config openssl.cnf \
+      -extensions v3_intermediate_ca \
+      -days 3650 -notext -md sha256 \
+      -in intermediate/csr/intermediate.csr.pem \
+      -out intermediate/certs/intermediate.cert.pem
+
+# Verify the intermediate CA
+openssl verify -CAfile certs/ca.cert.pem \
+      intermediate/certs/intermediate.cert.pem
+
+# Create the CA chain file
+cat intermediate/certs/intermediate.cert.pem \
+      certs/ca.cert.pem > intermediate/certs/ca-chain.cert.pem
+
+# Generate a Server key
+openssl genrsa -out intermediate/private/${hostname}.key.pem 2048
+
+# Generate a Server cert CSR
+
+openssl req -config intermediate/openssl.cnf \
+      -key intermediate/private/${hostname}.key.pem \
+      -new -sha256 -out intermediate/csr/${hostname}.csr.pem \
+      -subj "/O=Certificate Shack Ltd/CN=${hostname}"
+
+# Tried to issue with SAN but didn't work, not worth exploring further yet.
+#      -reqexts SAN -extensions SAN \
+#      -config <(cat intermediate/openssl.cnf; printf "[SAN]\nsubjectAltName=DNS:test.example.com,DNS:test2.example.com")
+
+# Issue the server cert
+
+echo -e "y\ny\n" | openssl ca -config intermediate/openssl.cnf \
+      -extensions server_cert -days 375 -notext -md sha256 \
+      -in intermediate/csr/${hostname}.csr.pem \
+      -out intermediate/certs/${hostname}.cert.pem
+
+# Verify the cert
+
+openssl verify -CAfile intermediate/certs/ca-chain.cert.pem \
+     intermediate/certs/${hostname}.cert.pem
+
+# Generate a Client cert
+openssl genrsa -out intermediate/private/alpha.key.pem 2048
+
+# Generate a Client cert CSR
+
+openssl req -config intermediate/openssl.cnf \
+      -key intermediate/private/alpha.key.pem \
+      -new -sha256 -out intermediate/csr/alpha.csr.pem \
+      -subj "/O=Certificate Shack Ltd/CN=Frank Alpha/E=alpha@${hostname}"
+
+# Issue the client cert
+
+echo -e "y\ny\n" | openssl ca -config intermediate/openssl.cnf \
+      -extensions user_cert -days 375 -notext -md sha256 \
+      -in intermediate/csr/alpha.csr.pem \
+      -out intermediate/certs/alpha.cert.pem
+
+# Verify the cert
+
+openssl verify -CAfile intermediate/certs/ca-chain.cert.pem \
+     intermediate/certs/alpha.cert.pem
+
+# Generate a second Client cert
+openssl genrsa -out intermediate/private/beta.key.pem 2048
+
+# Generate a Client cert CSR
+
+openssl req -config intermediate/openssl.cnf \
+      -key intermediate/private/beta.key.pem \
+      -new -sha256 -out intermediate/csr/beta.csr.pem \
+      -subj "/O=Certificate Shack Ltd/CN=Anna Beta/E=beta@${hostname}"
+
+# Issue the client cert
+
+echo -e "y\ny\n" | openssl ca -config intermediate/openssl.cnf \
+      -extensions user_cert -days 375 -notext -md sha256 \
+      -in intermediate/csr/beta.csr.pem \
+      -out intermediate/certs/beta.cert.pem
+
+# Verify the cert
+
+openssl verify -CAfile intermediate/certs/ca-chain.cert.pem \
+     intermediate/certs/beta.cert.pem
+
+# Revoke the beta certificate
+openssl ca -config intermediate/openssl.cnf \
+      -revoke intermediate/certs/beta.cert.pem
+
+# Create the CRL
+openssl ca -config intermediate/openssl.cnf \
+      -gencrl -out intermediate/crl/intermediate.crl.pem \
+      -crlhours 1
+openssl crl -outform der -in intermediate/crl/intermediate.crl.pem \
+      -out intermediate/crl/intermediate.crl
+
+# Issue KDC cert for pkinit
+openssl genrsa -out intermediate/private/kdc.key.pem 2048
+
+openssl req -config intermediate/openssl.cnf \
+      -key intermediate/private/kdc.key.pem \
+      -new -sha256 -out intermediate/csr/kdc.csr.pem \
+      -subj "/O=Certificate Shack Ltd/CN=${hostname}"
+
+echo -e "y\ny\n" | openssl ca -config intermediate/openssl.cnf \
+      -extensions kdc_cert -days 375 -notext -md sha256 \
+      -in intermediate/csr/kdc.csr.pem \
+      -out intermediate/certs/kdc.cert.pem

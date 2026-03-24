@@ -1,0 +1,19 @@
+#!/bin/bash
+#
+# force generation of a KDC certificate
+
+cd ca
+hostname=`hostname --fqdn`
+
+openssl genrsa -out intermediate/private/kdc.key.pem 2048
+
+openssl req -config intermediate/openssl.cnf \
+      -key intermediate/private/kdc.key.pem \
+      -new -sha256 -out intermediate/csr/kdc.csr.pem \
+      -subj "/O=Certificate Shack Ltd/CN=${hostname}"
+
+echo -e "y\ny\n" | openssl ca -config intermediate/openssl.cnf \
+      -extensions kdc_cert -days 375 -notext -md sha256 \
+      -in intermediate/csr/kdc.csr.pem \
+      -out intermediate/certs/kdc.cert.pem
+
